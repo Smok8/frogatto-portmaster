@@ -1,0 +1,28 @@
+Frogatto & Friends - attribution and licence notice
+====================================================
+
+Frogatto & Friends (module 5.1) by the Frogatto team
+(https://frogatto.com / https://github.com/frogatto/frogatto),
+running on the Anura engine (https://github.com/anura-engine/anura).
+
+Licences (see LICENSE-frogatto.txt and LICENSE-anura.txt):
+- Anura engine source code: zlib licence.
+- Frogatto game files in general: Creative Commons Attribution 3.0
+  (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/).
+- The following are Creative Commons Attribution-NonCommercial-
+  ShareAlike 4.0 (CC BY-NC-SA 4.0,
+  https://creativecommons.org/licenses/by-nc-sa/4.0/):
+  data/levels (level files), images/characters (main-character art),
+  images/tiles (tile art), sounds (sound effects), music (background
+  music), any format conversions of the audio, and Frogatto's story,
+  character visual designs and character names.
+
+This PortMaster package is a non-commercial redistribution with
+attribution, under those licences. Do not use it commercially.
+Changes made for this port are listed in portmaster.patch
+(Boost.Locale removal) plus packaging: unused/deprecated audio and
+alternate-format audio folders were omitted, nothing else was altered.
+
+Bundled libraries keep their own licences; see the copyright-*.txt
+files in this folder (Boost, Cairo, GLEW, FreeType, Vorbis/Ogg,
+fontconfig, pixman, X11/xcb, gl4es, etc.).

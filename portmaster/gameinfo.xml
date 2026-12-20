@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+  <game>
+    <path>./Frogatto.sh</path>
+    <name>Frogatto &amp; Friends</name>
+    <desc>Frogatto &amp; Friends is a 2D action-adventure platformer with hand-crafted pixel art. Explore forests, caves and towns as Frogatto the frog. Complete game in Spanish, fullscreen 640x480, native gamepad support.</desc>
+    <releasedate>20260101T000000</releasedate>
+    <developer>Frogatto team / Anura engine</developer>
+    <publisher>Frogatto team</publisher>
+    <genre>Platformer</genre>
+    <image>./frogatto/cover.png</image>
+  </game>
+</gameList>

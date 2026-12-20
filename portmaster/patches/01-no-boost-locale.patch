@@ -1,0 +1,75 @@
+--- /tmp/xhtml_text_node.cpp.orig	2026-12-18 22:46:45.011705058 +0000
++++ src/xhtml/xhtml_text_node.cpp	2026-12-18 22:46:45.086195863 +0000
+@@ -21,7 +21,6 @@
+ 	   distribution.
+ */
+ 
+-#include <boost/locale.hpp>
+ 
+ #include "asserts.hpp"
+ #include "profile_timer.hpp"
+@@ -43,6 +42,33 @@
+ 			TextImpl(const std::string& txt, WeakDocumentPtr owner) : Text(txt, owner) {}
+ 		};
+ 
++
++		// PortMaster patch: avoid Boost.Locale (and its ICU dependency,
++		// ~35MB) for the only two uses in the engine: CSS text-transform
++		// upper/lowercase. ASCII + Latin-1 supplement covers es/en text.
++		char32_t cp_to_upper(char32_t cp)
++		{
++			if(cp >= 'a' && cp <= 'z') return cp - 32;
++			if(cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) return cp - 32;
++			if(cp == 0xFF) return 0x178;
++			return cp;
++		}
++		char32_t cp_to_lower(char32_t cp)
++		{
++			if(cp >= 'A' && cp <= 'Z') return cp + 32;
++			if(cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) return cp + 32;
++			if(cp == 0x178) return 0xFF;
++			return cp;
++		}
++		std::string str_case(const std::string& in, bool upper)
++		{
++			std::string out;
++			for(auto cp : utils::utf8_to_codepoint(in)) {
++				out += utils::codepoint_to_utf8(upper ? cp_to_upper(cp) : cp_to_lower(cp));
++			}
++			return out;
++		}
++
+ 		bool is_white_space(char32_t cp) {  return cp == '\r' || cp == '\t' || cp == ' ' || cp == '\n'; }
+ 
+ 		void tokenize_text(const std::string& text, bool collapse_ws, bool break_at_newline, Line& res)
+@@ -105,8 +131,6 @@
+ 			return;
+ 		}
+ 
+-		boost::locale::generator gen;
+-		std::locale::global(gen(""));
+ 
+ 		// Apply transform text_ based on "text-transform" property
+ 
+@@ -123,7 +147,7 @@
+ 					} else {
+ 						if(first_letter) {
+ 							first_letter = false;
+-							transformed_text += boost::locale::to_upper(utils::codepoint_to_utf8(cp));
++							transformed_text += utils::codepoint_to_utf8(cp_to_upper(cp));
+ 						} else {
+ 							transformed_text += utils::codepoint_to_utf8(cp);
+ 						}
+@@ -132,10 +156,10 @@
+ 				break;
+ 			}
+ 			case css::TextTransform::UPPERCASE:
+-				transformed_text = boost::locale::to_upper(text_);
++				transformed_text = str_case(text_, true);
+ 				break;
+ 			case css::TextTransform::LOWERCASE:
+-				transformed_text = boost::locale::to_lower(text_);
++				transformed_text = str_case(text_, false);
+ 				break;
+ 			case css::TextTransform::NONE:
+ 			default: break;

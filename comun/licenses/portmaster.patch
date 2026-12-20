@@ -1,0 +1,987 @@
+--- /tmp/xhtml_text_node.cpp.orig	2026-12-18 22:46:45.011705058 +0000
++++ src/xhtml/xhtml_text_node.cpp	2026-12-18 22:46:45.086195863 +0000
+@@ -21,7 +21,6 @@
+ 	   distribution.
+ */
+ 
+-#include <boost/locale.hpp>
+ 
+ #include "asserts.hpp"
+ #include "profile_timer.hpp"
+@@ -43,6 +42,33 @@
+ 			TextImpl(const std::string& txt, WeakDocumentPtr owner) : Text(txt, owner) {}
+ 		};
+ 
++
++		// PortMaster patch: avoid Boost.Locale (and its ICU dependency,
++		// ~35MB) for the only two uses in the engine: CSS text-transform
++		// upper/lowercase. ASCII + Latin-1 supplement covers es/en text.
++		char32_t cp_to_upper(char32_t cp)
++		{
++			if(cp >= 'a' && cp <= 'z') return cp - 32;
++			if(cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) return cp - 32;
++			if(cp == 0xFF) return 0x178;
++			return cp;
++		}
++		char32_t cp_to_lower(char32_t cp)
++		{
++			if(cp >= 'A' && cp <= 'Z') return cp + 32;
++			if(cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) return cp + 32;
++			if(cp == 0x178) return 0xFF;
++			return cp;
++		}
++		std::string str_case(const std::string& in, bool upper)
++		{
++			std::string out;
++			for(auto cp : utils::utf8_to_codepoint(in)) {
++				out += utils::codepoint_to_utf8(upper ? cp_to_upper(cp) : cp_to_lower(cp));
++			}
++			return out;
++		}
++
+ 		bool is_white_space(char32_t cp) {  return cp == '\r' || cp == '\t' || cp == ' ' || cp == '\n'; }
+ 
+ 		void tokenize_text(const std::string& text, bool collapse_ws, bool break_at_newline, Line& res)
+@@ -105,8 +131,6 @@
+ 			return;
+ 		}
+ 
+-		boost::locale::generator gen;
+-		std::locale::global(gen(""));
+ 
+ 		// Apply transform text_ based on "text-transform" property
+ 
+@@ -123,7 +147,7 @@
+ 					} else {
+ 						if(first_letter) {
+ 							first_letter = false;
+-							transformed_text += boost::locale::to_upper(utils::codepoint_to_utf8(cp));
++							transformed_text += utils::codepoint_to_utf8(cp_to_upper(cp));
+ 						} else {
+ 							transformed_text += utils::codepoint_to_utf8(cp);
+ 						}
+@@ -132,10 +156,10 @@
+ 				break;
+ 			}
+ 			case css::TextTransform::UPPERCASE:
+-				transformed_text = boost::locale::to_upper(text_);
++				transformed_text = str_case(text_, true);
+ 				break;
+ 			case css::TextTransform::LOWERCASE:
+-				transformed_text = boost::locale::to_lower(text_);
++				transformed_text = str_case(text_, false);
+ 				break;
+ 			case css::TextTransform::NONE:
+ 			default: break;
+--- /tmp/CMakeLists.txt.orig	2026-12-18 22:49:23.017677689 +0000
++++ buildsystem/linux-dynamic/CMakeLists.txt	2026-12-18 22:49:23.023758272 +0000
+@@ -112,7 +112,7 @@
+ # https://cmake.org/cmake/help/v3.12/module/FindThreads.html
+ find_package(Threads REQUIRED)
+ # https://cmake.org/cmake/help/v3.12/module/FindBoost.html
+-find_package(Boost REQUIRED COMPONENTS filesystem locale regex system)
++find_package(Boost REQUIRED COMPONENTS filesystem regex system)
+ # https://cmake.org/cmake/help/v3.12/module/FindZLIB.html
+ find_package(ZLIB REQUIRED)
+ # https://cmake.org/cmake/help/v3.12/module/FindOpenGL.html
+--- /home/hatch/workspace/portmaster-frogatto/work/v12-src-backup/WindowManager.cpp	2026-12-19 06:55:45.653351683 +0000
++++ /home/hatch/workspace/portmaster-frogatto/source/anura/src/kre/WindowManager.cpp	2026-12-19 06:55:52.511412612 +0000
+@@ -22,6 +22,8 @@
+ */
+ 
+ #include <cctype>
++#include <cstdlib>
++#include <cstring>
+ #include <sstream>
+ 
+ #include "asserts.hpp"
+@@ -122,6 +124,22 @@
+ 					LOG_ERROR("Unrecognized profile setting '" << profile << "' defaulting to compatibility.");
+ 				}
+ 			}
++			// PortMaster/H700: FROGATTO_GL_PROFILE=es asks SDL for a
++			// GLES 2.0 context (the only kind the Mali fbdev blob can
++			// create; gl4es then translates desktop GL calls onto it).
++			// =compat keeps the upstream desktop 2.1 request.
++			if(const char* env_profile = std::getenv("FROGATTO_GL_PROFILE")) {
++				if(std::strcmp(env_profile, "es") == 0) {
++					profile_ = ProfileValue::ES;
++					request_major_version_ = 2;
++					request_minor_version_ = 0;
++				} else if(std::strcmp(env_profile, "compat") == 0) {
++					profile_ = ProfileValue::COMPAT;
++					request_major_version_ = 2;
++					request_minor_version_ = 1;
++				}
++				LOG_INFO("FROGATTO_GL_PROFILE=" << env_profile << " request " << request_major_version_ << "." << request_minor_version_);
++			}
+ 		}
+ 
+ 		void createWindow() override {
+@@ -259,10 +277,10 @@
+ 				SDL_DestroyWindow(wnd);
+ 			});
+ 
++			LOG_INFO("SDL_CreateWindow flags=" << wnd_flags << " window=" << static_cast<void*>(window_.get()) << " SDL error: " << SDL_GetError());
++			ASSERT_LOG(window_.get() != nullptr, "Could not create window: " << x << ", " << y << ", " << w << ", " << h << " / wnd_flags = " << wnd_flags << " SDL error: " << SDL_GetError());
+ 			ImGui_ImplSdlGL3_Init(window_.get());
+ 
+-			ASSERT_LOG(window_.get() != nullptr, "Could not create window: " << x << ", " << y << ", " << w << ", " << h << " / wnd_flags = " << wnd_flags);
+-
+ 			if(getDisplayDevice()->ID() != DisplayDevice::DISPLAY_DEVICE_SDL) {
+ 				Uint32 rnd_flags = SDL_RENDERER_ACCELERATED;
+ 				if(vSync()) {
+@@ -272,17 +290,30 @@
+ 
+ 			ASSERT_LOG(window_ != nullptr, "Failed to create window: " << SDL_GetError());
+ 			if(getDisplayDevice()->ID() == DisplayDevice::DISPLAY_DEVICE_OPENGL ||getDisplayDevice()->ID() == DisplayDevice::DISPLAY_DEVICE_OPENGLES) {
++				LOG_INFO("SDL_GL_CreateContext: profile request " << request_major_version_ << "." << request_minor_version_);
+ 				context_ = SDL_GL_CreateContext(window_.get());
++				LOG_INFO("SDL_GL_CreateContext context=" << static_cast<void*>(context_) << " SDL error: " << SDL_GetError());
+ 				ASSERT_LOG(context_ != nullptr, "Failed to GL Context: " << SDL_GetError());
++				int got_major = -1, got_minor = -1, got_profile = -1, got_depth = -1, got_stencil = -1;
++				SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &got_major);
++				SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &got_minor);
++				SDL_GL_GetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, &got_profile);
++				SDL_GL_GetAttribute(SDL_GL_DEPTH_SIZE, &got_depth);
++				SDL_GL_GetAttribute(SDL_GL_STENCIL_SIZE, &got_stencil);
++				LOG_INFO("GL context got: " << got_major << "." << got_minor << " profile_mask=" << got_profile << " depth=" << got_depth << " stencil=" << got_stencil);
+ 			}
+ 
++			LOG_INFO("DisplayDevice init " << width() << "x" << height());
+ 			getDisplayDevice()->init(width(), height());
++			LOG_INFO("DisplayDevice init done");
+ 			getDisplayDevice()->printDeviceInfo();
+ 
+ 			clear(ClearFlags::ALL);
++			LOG_INFO("first clear done");
+ 			//getDisplayDevice()->setClearColor(clear_color_);
+ 			//getDisplayDevice()->clear(ClearFlags::ALL);
+ 			swap();
++			LOG_INFO("first swap done");
+ 		}
+ 
+ 		void destroyWindow() override {
+--- /home/hatch/workspace/portmaster-frogatto/work/v12-src-backup/DisplayDeviceOGL.cpp	2026-12-19 06:55:45.653466865 +0000
++++ /home/hatch/workspace/portmaster-frogatto/source/anura/src/kre/DisplayDeviceOGL.cpp	2026-12-19 06:55:56.783703287 +0000
+@@ -132,8 +132,24 @@
+ 
+ 	void DisplayDeviceOpenGL::init(int width, int height)
+ 	{
++		// PortMaster/H700: with an ES context (Mali fbdev + gl4es)
++		// several desktop queries return NULL/invalid; never build a
++		// std::string from a null glGetString (that was a segfault
++		// with no log line on the real RG).
++		auto gl_string = [](GLenum name) -> std::string {
++			const GLubyte* v = glGetString(name);
++			return v ? reinterpret_cast<const char*>(v) : std::string("<null>");
++		};
++		LOG_INFO("GL before glewInit: VERSION=" << gl_string(GL_VERSION)
++			<< " RENDERER=" << gl_string(GL_RENDERER)
++			<< " VENDOR=" << gl_string(GL_VENDOR)
++			<< " gl_error=0x" << std::hex << glGetError() << std::dec);
+ 		GLenum err = glewInit();
+-		ASSERT_LOG(err == GLEW_OK, "Could not initialise GLEW: " << glewGetErrorString(err));
++		LOG_INFO("glewInit err=" << err << " " << (err == GLEW_OK ? "OK" : reinterpret_cast<const char*>(glewGetErrorString(err))));
++		// GLEW on an ES context often reports GL_INVALID_ENUM here
++		// while still loading the entry points we need; log and go on
++		// instead of aborting, the null checks below guard the rest.
++		glGetError();
+ 
+ 		glViewport(0, 0, width, height);
+ 
+@@ -146,13 +162,16 @@
+ 		if(major_version_ >= 3) {
+ 			// Get extensions
+ 			for(int n = 0; n != extension_count; ++n) {
+-				std::string ext(reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, n)));
+-				extensions_.emplace(ext);
++				const GLubyte* ext_str = glGetStringi(GL_EXTENSIONS, n);
++				if(ext_str) {
++					extensions_.emplace(reinterpret_cast<const char*>(ext_str));
++				}
+ 			}
+ 		} else {
+             glGetError();
+-			std::string exts(reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS)));
+-			if(glGetError() == GL_NONE) {
++			const GLubyte* ext_str = glGetString(GL_EXTENSIONS);
++			std::string exts(ext_str ? reinterpret_cast<const char*>(ext_str) : "");
++			if(ext_str && glGetError() == GL_NONE) {
+ 				for(auto& ext : Util::split(exts, " ")) {
+ 					extensions_.emplace(ext);
+ 				}
+@@ -173,9 +192,14 @@
+ 		glGetIntegerv(GL_MINOR_VERSION, &minor_version_);
+ 		glGetIntegerv(GL_MAJOR_VERSION, &major_version_);
+ 		if((err = glGetError()) != GL_NONE) {
+-			const char* version_str = reinterpret_cast<const char*>(glGetString(GL_VERSION));
++			const GLubyte* version_gl = glGetString(GL_VERSION);
++			const char* version_str = version_gl ? reinterpret_cast<const char*>(version_gl) : "0.0";
++			// ES strings look like "OpenGL ES 3.2 ...": skip to digit.
++			while(*version_str && (*version_str < '0' || *version_str > '9')) {
++				++version_str;
++			}
+ 			std::stringstream ss(version_str);
+-			float vers;
++			float vers = 0.0f;
+ 			ss >> vers;
+ 			float integral;
+ 			minor_version_ = static_cast<int>(std::modf(vers, &integral) * 100.0f);
+@@ -189,8 +213,8 @@
+ 	{
+ 		if(minor_version_ == 0 && major_version_ == 0) {
+ 			// fall-back to old glGetStrings method.
+-			const char* version_str = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+-			LOG_INFO("OpenGL version: " << version_str);
++			const GLubyte* version_gl = glGetString(GL_VERSION);
++			LOG_INFO("OpenGL version: " << (version_gl ? reinterpret_cast<const char*>(version_gl) : "<null>"));
+ 		} else {
+ 			LOG_INFO("OpenGL version: " << major_version_ << "." << minor_version_);
+ 		}
+--- work/v13-src-backup/ShadersOGL.cpp	2026-12-19 07:16:07.547784885 +0000
++++ source/anura/src/kre/ShadersOGL.cpp	2026-12-19 07:16:07.593194929 +0000
+@@ -445,8 +445,8 @@
+ 				"void main()\n"
+ 				"{\n"
+ 				"    vec4 color = vec4(1.0, 1.0, 1.0, texture2D(u_tex_map, v_texcoord).r);\n"
+-				"    if(ignore_alpha && color.a > 0) {\n"
+-				"	     color.a = 255;\n"
++				"    if(ignore_alpha && color.a > 0.0) {\n"
++				"	     color.a = 1.0;\n"
+ 				"    }\n"
+ 				"    gl_FragColor = color * v_color * u_color;\n"
+ 				"}\n";
+@@ -492,7 +492,7 @@
+ 				"    vec4 sum = vec4(0.0, 0.0, 0.0, 0.0);\n"
+ 				"    vec2 step_offset = vec2(texel_width_offset, texel_height_offset);\n"
+ 				"    for(int index = 0; index < 15; ++index) {\n"
+-				"        sum += texture2D(u_tex_map, v_texcoords + step_offset * (index - 7)) * gaussian[index];\n"
++				"        sum += texture2D(u_tex_map, v_texcoords + step_offset * float(index - 7)) * gaussian[index];\n"
+ 				"    }\n"
+ 				"    sum = vec4(sum.rgb * 5.0, sum.a*1.2);\n"
+ 				"    gl_FragColor = sum * u_color;\n"
+@@ -597,7 +597,7 @@
+ 				"\n"
+ 				"float linear_to_sRGB(float y) {\n"
+ 				"    if (y <= 0.0031308) return 12.92 * y;\n"
+-				"    return 1.055 * pow(y, 1/2.4) - 0.055;\n"
++				"    return 1.055 * pow(y, 1.0/2.4) - 0.055;\n"
+ 				"}\n"
+ 				"\n"
+ 				"float calc_grayscale(vec3 color) {\n"
+@@ -632,7 +632,7 @@
+ 				"        vec4 sum = vec4(0.0, 0.0, 0.0, 0.0);\n"
+ 				"        vec2 step_offset = vec2(texel_width_offset, texel_height_offset);\n"
+ 				"        for(int index = 0; index < 15; ++index) {\n"
+-				"            sum += texture2D(u_tex_map, v_texcoords + step_offset * (index - 7)) * gaussian[index];\n"
++				"            sum += texture2D(u_tex_map, v_texcoords + step_offset * float(index - 7)) * gaussian[index];\n"
+ 				"        }\n"
+ 				"        gl_FragColor = sum;\n"
+ 				"    }\n"
+@@ -1943,7 +1943,7 @@
+ 				<< "    vec4 sum = vec4(0.0, 0.0, 0.0, 0.0);\n"
+ 				<< "    vec2 step_offset = vec2(texel_width_offset, texel_height_offset);\n"
+ 				<< "    for(int index = 0; index < " << (2 * radius + 1) << "; ++index) {\n"
+-				<< "        sum += texture2D(u_tex_map, v_texcoords + step_offset * (index - " << radius << ")) * gaussian[index];\n"
++				<< "        sum += texture2D(u_tex_map, v_texcoords + step_offset * float(index - " << radius << ")) * gaussian[index];\n"
+ 				<< "    }\n"
+ 				<< "    gl_FragColor = sum * u_color;\n"
+ 				<< "}\n";
+--- work/v13-src-backup/anura-shaders.cfg	2026-12-19 07:16:07.551261770 +0000
++++ source/anura/data/shaders.cfg	2026-12-19 07:16:07.597392235 +0000
+@@ -62,22 +62,22 @@
+ 			void main(){
+ 
+ 				// Output position of the vertex, in clip space : MVP * position
+-				gl_Position =  MVP * vec4(vertexPosition_modelspace,1);
++				gl_Position =  MVP * vec4(vertexPosition_modelspace, 1.0);
+ 				
+ 				// Position of the vertex, in worldspace : M * position
+-				Position_worldspace = (M * vec4(vertexPosition_modelspace,1)).xyz;
++				Position_worldspace = (M * vec4(vertexPosition_modelspace, 1.0)).xyz;
+ 				
+ 				// Vector that goes from the vertex to the camera, in camera space.
+ 				// In camera space, the camera is at the origin (0,0,0).
+-				vec3 vertexPosition_cameraspace = ( V * M * vec4(vertexPosition_modelspace,1)).xyz;
+-				EyeDirection_cameraspace = vec3(0,0,0) - vertexPosition_cameraspace;
++				vec3 vertexPosition_cameraspace = ( V * M * vec4(vertexPosition_modelspace, 1.0)).xyz;
++				EyeDirection_cameraspace = vec3(0.0,0.0,0.0) - vertexPosition_cameraspace;
+ 
+ 				// Vector that goes from the vertex to the light, in camera space. M is ommited because it's identity.
+-				vec3 LightPosition_cameraspace = ( V * vec4(LightPosition_worldspace,1)).xyz;
++				vec3 LightPosition_cameraspace = ( V * vec4(LightPosition_worldspace, 1.0)).xyz;
+ 				LightDirection_cameraspace = LightPosition_cameraspace + EyeDirection_cameraspace;
+ 				
+ 				// Normal of the the vertex, in camera space
+-				Normal_cameraspace = ( V * M * vec4(vertexNormal_modelspace,0)).xyz; // Only correct if ModelMatrix does not scale the model ! Use its inverse transpose if not.
++				Normal_cameraspace = ( V * M * vec4(vertexNormal_modelspace, 0.0)).xyz; // Only correct if ModelMatrix does not scale the model ! Use its inverse transpose if not.
+ 				
+ 				// UV of the vertex. No special space for this one.
+ 				UV = a_tex_coord;
+@@ -103,7 +103,7 @@
+ 			void main(){
+ 				// Light emission properties
+ 				// You probably want to put them as uniforms
+-				vec3 LightColor = vec3(1,1,1);
++				vec3 LightColor = vec3(1.0,1.0,1.0);
+ 				
+ 				// Material properties
+ 				vec4 MaterialDiffuseColor = texture2D( u_tex0, UV );
+@@ -192,22 +192,22 @@
+ 			void main(){
+ 
+ 				// Output position of the vertex, in clip space : mvp_matrix * position
+-				gl_Position =  mvp_matrix * vec4(a_position,1);
++				gl_Position =  mvp_matrix * vec4(a_position, 1.0);
+ 				
+ 				// Position of the vertex, in worldspace : m_matrix * position
+-				Position_worldspace = (m_matrix * vec4(a_position,1)).xyz;
++				Position_worldspace = (m_matrix * vec4(a_position, 1.0)).xyz;
+ 				
+ 				// Vector that goes from the vertex to the camera, in camera space.
+ 				// In camera space, the camera is at the origin (0,0,0).
+-				vec3 vertexPosition_cameraspace = ( v_matrix * m_matrix * vec4(a_position,1)).xyz;
+-				EyeDirection_cameraspace = vec3(0,0,0) - vertexPosition_cameraspace;
++				vec3 vertexPosition_cameraspace = ( v_matrix * m_matrix * vec4(a_position, 1.0)).xyz;
++				EyeDirection_cameraspace = vec3(0.0,0.0,0.0) - vertexPosition_cameraspace;
+ 
+ 				// Vector that goes from the vertex to the light, in camera space. m_matrix is ommited because it's identity.
+-				vec3 LightPosition_cameraspace = ( v_matrix * vec4(LightPosition_worldspace,0)).xyz;
++				vec3 LightPosition_cameraspace = ( v_matrix * vec4(LightPosition_worldspace, 0.0)).xyz;
+ 				LightDirection_cameraspace = LightPosition_cameraspace + EyeDirection_cameraspace;
+ 				
+ 				// Normal of the the vertex, in camera space
+-				Normal_cameraspace = ( n_matrix * vec4(u_normal,0)).xyz; // Only correct if ModelMatrix does not scale the model ! Use its inverse transpose if not.
++				Normal_cameraspace = ( n_matrix * vec4(u_normal, 0.0)).xyz; // Only correct if ModelMatrix does not scale the model ! Use its inverse transpose if not.
+ 				
+ 				MaterialDiffuseColor = a_color;
+ 			}
+@@ -325,22 +325,22 @@
+ 			void main(){
+ 
+ 				// Output position of the vertex, in clip space : mvp_matrix * position
+-				gl_Position =  mvp_matrix * vec4(a_position,1);
++				gl_Position =  mvp_matrix * vec4(a_position, 1.0);
+ 				
+ 				// Position of the vertex, in worldspace : m_matrix * position
+-				Position_worldspace = (m_matrix * vec4(a_position,1)).xyz;
++				Position_worldspace = (m_matrix * vec4(a_position, 1.0)).xyz;
+ 				
+ 				// Vector that goes from the vertex to the camera, in camera space.
+ 				// In camera space, the camera is at the origin (0,0,0).
+-				vec3 vertexPosition_cameraspace = ( v_matrix * m_matrix * vec4(a_position,1)).xyz;
+-				EyeDirection_cameraspace = vec3(0,0,0) - vertexPosition_cameraspace;
++				vec3 vertexPosition_cameraspace = ( v_matrix * m_matrix * vec4(a_position, 1.0)).xyz;
++				EyeDirection_cameraspace = vec3(0.0,0.0,0.0) - vertexPosition_cameraspace;
+ 
+ 				// Vector that goes from the vertex to the light, in camera space. m_matrix is ommited because it's identity.
+-				vec3 LightPosition_cameraspace = ( v_matrix * vec4(LightPosition_worldspace,0)).xyz;
++				vec3 LightPosition_cameraspace = ( v_matrix * vec4(LightPosition_worldspace, 0.0)).xyz;
+ 				LightDirection_cameraspace = LightPosition_cameraspace + EyeDirection_cameraspace;
+ 				
+ 				// Normal of the the vertex, in camera space
+-				Normal_cameraspace = ( v_matrix * m_matrix * vec4(a_normal,0)).xyz; // Only correct if ModelMatrix does not scale the model ! Use its inverse transpose if not.
++				Normal_cameraspace = ( v_matrix * m_matrix * vec4(a_normal, 0.0)).xyz; // Only correct if ModelMatrix does not scale the model ! Use its inverse transpose if not.
+ 				
+ 				MaterialDiffuseColor = a_color;
+ 			}
+@@ -361,7 +361,7 @@
+ 			uniform float Shininess;
+ 
+ 			void main(){
+-				vec3 LightColor = vec3(1,1,1);
++				vec3 LightColor = vec3(1.0,1.0,1.0);
+ 				vec3 MaterialAmbientColor = vec3(0.4, 0.4, 0.4) * MaterialDiffuseColor.rgb;
+ 				vec3 MaterialSpecularColor = vec3(0.1, 0.1, 0.1);
+ 				
+@@ -699,16 +699,16 @@
+ 			//uniform vec4 u_anura_draw_area;
+ 			//varying vec2 v_vertex;
+ 			
+-			const float screen_width = 800; //TODO: pass this in
+-			const float screen_height = 600;
++			const float screen_width = 800.0; //TODO: pass this in
++			const float screen_height = 600.0;
+ 			vec4 corrected_u_box = vec4(u_box[0], screen_height-u_box[1], u_box[2], screen_height-u_box[3]); //measure from upper-right, not lower-right
+ 			
+-			const float line_thickness = 2;
+-			const float dash_width = 100;
+-			const float dash_speed = 4;
++			const float line_thickness = 2.0;
++			const float dash_width = 100.0;
++			const float dash_speed = 4.0;
+ 			
+-			const float half_px_width =  line_thickness/2/screen_width;
+-			const float half_px_height = line_thickness/2/screen_height;
++			const float half_px_width =  line_thickness/2.0/screen_width;
++			const float half_px_height = line_thickness/2.0/screen_height;
+ 			
+ 			vec4 box_real = corrected_u_box / vec4(screen_width, screen_height, screen_width, screen_height);
+ 			vec4 box_inner = box_real + vec4(+half_px_width, +half_px_height, -half_px_width, -half_px_height);
+@@ -728,12 +728,12 @@
+ 					gl_FragColor = texture2D(u_anura_tex_map, v_texcoord);
+ 				} else {
+ 					// This if should paint half the box white, but it doesn't. I believe we're adding box x to texcoord x, putting that in pixells, and comparing the the same for y to try and determine which half of the box we're on.
+-					float intensity = ((box_real[0] + box_real[2])/2 - v_texcoord[0]) * screen_width 
+-						            < ((box_real[1] + box_real[3])/2 - v_texcoord[1]) * screen_height
+-						? mod(u_anura_cycle*dash_speed + v_texcoord[0]*screen_width + v_texcoord[1]*screen_height, dash_width*2) / dash_width
+-						: mod(u_anura_cycle*dash_speed - v_texcoord[0]*screen_width - v_texcoord[1]*screen_height, dash_width*2) / dash_width;
+-					intensity = 1-intensity;
+-					gl_FragColor = vec4(intensity*0.8,intensity*1.0,intensity*0.8, 1); //green coloured white dashes
++					float intensity = ((box_real[0] + box_real[2])/2.0 - v_texcoord[0]) * screen_width 
++						            < ((box_real[1] + box_real[3])/2.0 - v_texcoord[1]) * screen_height
++						? mod(u_anura_cycle*dash_speed + v_texcoord[0]*screen_width + v_texcoord[1]*screen_height, dash_width*2.0) / dash_width
++						: mod(u_anura_cycle*dash_speed - v_texcoord[0]*screen_width - v_texcoord[1]*screen_height, dash_width*2.0) / dash_width;
++					intensity = 1.0-intensity;
++					gl_FragColor = vec4(intensity*0.8,intensity*1.0,intensity*0.8, 1.0); //green coloured white dashes
+ 				}
+ 			}
+ 		",
+--- work/v13-src-backup/frogatto-shaders.cfg	2026-12-19 07:16:07.553257083 +0000
++++ source/frogatto/data/shaders.cfg	2026-12-19 07:16:07.607409962 +0000
+@@ -246,21 +246,21 @@
+ 						liquid_tex_color = (
+ 							  texture2D(u_water_texture, loc + vec2(0.2, u_anura_cycle*u_water_tex_speed[water_type]))
+ 							+ texture2D(u_water_texture, loc + vec2(0.5, u_anura_cycle*u_water_tex_speed[water_type]))
+-						)/2;
++						 )/2.0;
+ 						
+ 				} else if ( water_type == 1 ) {
+ 					//Acid texture and movement.
+ 						liquid_tex_color = (
+ 							  texture2D(u_acid_texture, loc + vec2(u_anura_cycle*u_water_tex_speed[water_type], 0.0))
+ 							+ texture2D(u_acid_texture, loc + vec2(u_anura_cycle*u_water_tex_speed[water_type], 0.5))
+-						)/2;
++						 )/2.0;
+ 						
+ 				} else if ( water_type == 2 ) {
+ 					//Deadly acid texture and movement.
+ 						liquid_tex_color = (
+ 							  texture2D(u_deadly_acid_texture, loc + vec2(0.2, u_anura_cycle*u_water_tex_speed[water_type] * +0.2))
+ 							+ texture2D(u_deadly_acid_texture, loc + vec2(0.5, u_anura_cycle*u_water_tex_speed[water_type] * -1.5))
+-						)/2;
++						 )/2.0;
+ 						
+ 					//[ADDING_WATER] If adding a new water type, specify the new mix above.
+ 					
+@@ -269,7 +269,7 @@
+ //						liquid_tex_color = (
+ //							  texture2D(u_whitewater_texture, loc + vec2(u_anura_cycle *  2 * u_water_tex_speed[water_type], 0.0))
+ //							+ texture2D(u_whitewater_texture, loc + vec2(u_anura_cycle * -2 * u_water_tex_speed[water_type], 0.5 * sin(u_anura_cycle * 200)))
+-//						)/2;
++//						 )/2.0;
+ 
+ 						liquid_tex_color = (
+ 							/*                            texture sample pos        ???                              ???              ???    ???                 ???                           ???               */
+@@ -277,11 +277,11 @@
+ 							+ texture2D(u_whitewater_texture, -loc/1.00 + vec2(u_anura_cycle * +1.1 * u_water_tex_speed[water_type], 0.20 + 0.005 * sin(u_anura_cycle / 2.0) + 0.003 * sin(u_anura_cycle / 1.0)  ))
+ 							+ texture2D(u_whitewater_texture, +loc/1.33 + vec2(u_anura_cycle * -1.1 * u_water_tex_speed[water_type], 0.50 + 0.004 * sin(u_anura_cycle / 2.5) + 0.004 * sin(u_anura_cycle / 1.5)  ))
+ 							+ texture2D(u_whitewater_texture, -loc/1.66 + vec2(u_anura_cycle * -2.0 * u_water_tex_speed[water_type], 0.75 + 0.006 * sin(u_anura_cycle / 2.5)  ))
+-						)/4;
++						 )/4.0;
+ 						
+ 				} else {
+ 					//No water found, just shade grey and abort *if* we get here.
+-					gl_FragColor = vec4(.3,.4,.5,1); //#4c667fff, make this findable by colour picker... hopefully.
++					gl_FragColor = vec4(.3,.4,.5, 1.0); //#4c667fff, make this findable by colour picker... hopefully.
+ 					return;
+ 				}
+ 				
+@@ -601,17 +601,17 @@
+ 				
+ 				int water_type = u_water_type[water_index];
+ 				if( water_type == 0 ){ //Water texture
+-					liquid_tex_color = vec4(0.24, 0.84, 0.95, 1);
++					liquid_tex_color = vec4(0.24, 0.84, 0.95, 1.0);
+ 				} else if ( water_type == 1 ) { //Acid texture
+-					liquid_tex_color = vec4(0.4, 0.79, 0.02, 1);
++					liquid_tex_color = vec4(0.4, 0.79, 0.02, 1.0);
+ 				} else if ( water_type == 2 ) { //Deadly acid texture
+-					liquid_tex_color = vec4(0.91, 0.13, 0.33, 1);
++					liquid_tex_color = vec4(0.91, 0.13, 0.33, 1.0);
+ 				} else if ( water_type == 3 ) { //whitewater texture & movement.
+-					liquid_tex_color = vec4(0.44, 0.94, 0.97, 1);
++					liquid_tex_color = vec4(0.44, 0.94, 0.97, 1.0);
+ 				} else {
+ 					//[ADDING_WATER] If adding a new water type, specify the new mix above.
+ 					//No water found, just shade grey and abort *if* we get here.
+-					gl_FragColor = vec4(.3,.4,.5,1); //#4c667fff, make this findable by colour picker... hopefully.
++					gl_FragColor = vec4(.3,.4,.5, 1.0); //#4c667fff, make this findable by colour picker... hopefully.
+ 					return;
+ 				}
+ 				
+@@ -1040,7 +1040,7 @@
+ 				vec4 fb_color = texture2D(u_anura_tex_map, v_texcoord); //Get a pixel of the active layer.
+ 				gl_FragColor = mix(
+ 					vec4(u_shadow_red,  u_shadow_green, u_shadow_blue, u_shadow_opacity),
+-					vec4(1-fb_color[0], 1-fb_color[1],  1-fb_color[2], 0), //Change blend mode to multiplicative and then remove the `1-`s.
++					vec4(1.0-fb_color[0], 1.0-fb_color[1],  1.0-fb_color[2], 0.0), //Change blend mode to multiplicative and then remove the `1-`s.
+ 					fb_color[3]
+ 				);
+ 			}
+--- work/v14-ShadersOGL.cpp.bak	2026-12-19 07:52:37.319160640 +0000
++++ source/anura/src/kre/ShadersOGL.cpp	2026-12-19 07:52:37.355228047 +0000
+@@ -681,8 +681,7 @@
+ 				"void main()\n"
+ 				"{\n"
+ 				"    vec4 color = texture2D(u_tex_map, v_texcoords);\n"
+-				"    gl_FragData[0] = vec4(1.0, 1.0, 1.0, color.a);\n"
+-				"    gl_FragData[1] = color;\n"
++				"    gl_FragColor = vec4(1.0, 1.0, 1.0, color.a);\n"
+ 				"}\n";
+ 			const uniform_mapping alphaizer_uniform_mapping[] =
+ 			{
+--- work/v14-backup/anura-shaders.cfg	2026-12-19 07:53:05.496676802 +0000
++++ source/anura/data/shaders.cfg	2026-12-19 07:53:05.532385079 +0000
+@@ -701,6 +701,7 @@
+ 			
+ 			const float screen_width = 800.0; //TODO: pass this in
+ 			const float screen_height = 600.0;
++			void main() {
+ 			vec4 corrected_u_box = vec4(u_box[0], screen_height-u_box[1], u_box[2], screen_height-u_box[3]); //measure from upper-right, not lower-right
+ 			
+ 			const float line_thickness = 2.0;
+@@ -723,7 +724,6 @@
+ 			           && v_texcoord[0] <= box_outer[2]
+ 			           && v_texcoord[1] >= box_inner[3];
+ 			
+-			void main() {
+ 				if(!in_box || !(on_right_line || on_left_line || on_top_line || on_bottom_line)) {
+ 					gl_FragColor = texture2D(u_anura_tex_map, v_texcoord);
+ 				} else {
+--- work/v14-backup/frogatto-shaders.cfg	2026-12-19 07:53:05.492805462 +0000
++++ source/frogatto/data/shaders.cfg	2026-12-19 07:53:05.531555094 +0000
+@@ -336,7 +336,7 @@
+ 				for(int i = 0; i != 33; ++i) {
+ 					vec4 color = texture2D(u_anura_tex_map, texcoord + vec2( float(1 * (i - 6)) / u_anura_draw_area[2], 0.0));
+ 
+-					if(color.rgb == vec3(0)){
++					if(color.rgb == vec3(0.0)){
+ 						blur_accumulator_h += blur_coefficients[i];
+ 					}
+ 					
+@@ -346,7 +346,7 @@
+ 				for(int i = 0; i != 33; ++i) {
+ 					vec4 color = texture2D(u_anura_tex_map, texcoord + vec2(0.0, float(1 * (i - 6)) / u_anura_draw_area[3]));
+ 
+-					if(color.rgb == vec3(0)){
++					if(color.rgb == vec3(0.0)){
+ 						blur_accumulator_v += blur_coefficients[i];
+ 					}
+ 					
+@@ -375,7 +375,7 @@
+ 					Right above here, we run a full calc of what the pixel would look like if we blend it against what's already on screen; using either the photoshop-named 'screen' blending mode, or the 'overlay' blending mode.  Here, we decide how much of each we want to go into the final pixel by tweening between the two values. 
+ 				*/
+ 				vec3 semifinal_color = mix(screen_blended_color, overlay_blended_color, 
+-					float[](0.9, 0.65, 0.75, 0.55)[water_type]);
++					(water_type == 0 ? 0.9 : water_type == 1 ? 0.65 : water_type == 2 ? 0.75 : 0.55));
+ 
+ 				vec4 final_color = vec4(semifinal_color, blurred_liquid.a);
+ 
+@@ -387,7 +387,7 @@
+ 				*/
+ 				
+ 				gl_FragColor = mix(final_color, fb_color, 
+-					float[](0.2, 0.0, 0.0, 0.0)[water_type]);
++					(water_type == 0 ? 0.2 : water_type == 1 ? 0.0 : water_type == 2 ? 0.0 : 0.0));
+ 				gl_FragColor.a = 1.0;
+ 			}
+ 		",
+@@ -666,8 +666,8 @@
+ 				for(int i = 0; i < 33; i+=2) {
+ 					vec4 color = texture2D(u_anura_tex_map, texcoord + vec2( float(1 * (i - 6)) / u_anura_draw_area[2], 0.0));
+ 
+-					if(color.rgb == vec3(0)){
+-						blur_accumulator_h += blur_coefficients[i]*2;
++					if(color.rgb == vec3(0.0)){
++						blur_accumulator_h += blur_coefficients[i]*2.0;
+ 					}
+ 					
+ 				}
+@@ -676,8 +676,8 @@
+ 				for(int i = 0; i < 33; i+=2) {
+ 					vec4 color = texture2D(u_anura_tex_map, texcoord + vec2(0.0, float(1 * (i - 6)) / u_anura_draw_area[3]));
+ 
+-					if(color.rgb == vec3(0)){
+-						blur_accumulator_v += blur_coefficients[i]*2;
++					if(color.rgb == vec3(0.0)){
++						blur_accumulator_v += blur_coefficients[i]*2.0;
+ 					}
+ 					
+ 				}
+@@ -705,7 +705,7 @@
+ 					Right above here, we run a full calc of what the pixel would look like if we blend it against what's already on screen; using either the photoshop-named 'screen' blending mode, or the 'overlay' blending mode.  Here, we decide how much of each we want to go into the final pixel by tweening between the two values. 
+ 				*/
+ 				vec3 semifinal_color = mix(screen_blended_color, overlay_blended_color, 
+-					float[](0.9, 0.65, 0.75, 0.55)[water_type]);
++					(water_type == 0 ? 0.9 : water_type == 1 ? 0.65 : water_type == 2 ? 0.75 : 0.55));
+ 
+ 				vec4 final_color = vec4(semifinal_color, blurred_liquid.a);
+ 
+@@ -717,7 +717,7 @@
+ 				*/
+ 				
+ 				gl_FragColor = mix(final_color, fb_color, 
+-					float[](0.9, 0.9, 0.9, 0.9)[water_type]);
++					(water_type == 0 ? 0.9 : water_type == 1 ? 0.9 : water_type == 2 ? 0.9 : 0.9));
+ 				gl_FragColor.a = 1.0;
+ 			}
+ 		",
+@@ -998,7 +998,7 @@
+ 
+ 			void main() {
+ 				vec4 fb_color = texture2D(u_anura_tex_map,v_texcoord); //Get a pixel of the active layer.
+-				gl_FragColor = vec4(u_shadow_red, u_shadow_green, u_shadow_blue, (1-fb_color[0]) * u_shadow_opacity);
++				gl_FragColor = vec4(u_shadow_red, u_shadow_green, u_shadow_blue, (1.0-fb_color[0]) * u_shadow_opacity);
+ 			}
+ 		",
+ 	},
+--- a/package/frogatto/modules/frogatto4/data/objects/effects/liquids/whitewater_controller.cfg
++++ b/package/frogatto/modules/frogatto4/data/objects/effects/liquids/whitewater_controller.cfg
+@@ -348,14 +348,14 @@
+ 				uniform vec4 u_anura_sprite_area;
+ 				void main() {
+ 					float offset = (
+-						+ sin(+u_anura_cycle/4.1 + v_texcoord[0]*50*1.0)*0.5  //loose wave travelling normally right
+-						+ sin(+u_anura_cycle/5.5 + v_texcoord[0]*50*1.2)*0.75 //tight wave travelling slowly left
+-						+ sin(-u_anura_cycle/1.7 + v_texcoord[0]*50*1.4)*0.75 //tight wave travelling quickly right
+-						+ sin(-u_anura_cycle/7.0 + v_texcoord[0]*50*2.1)*1.0  //flat wave travelling glacially left
+-						+ sin(-u_anura_cycle/0.5 + v_texcoord[0]*50*1.5)*0.5  //very small fast waves travelling right
+-					)/(u_anura_sprite_area[0]-u_anura_sprite_area[2])/20; //amplitude
++						+ sin(+u_anura_cycle/4.1 + v_texcoord[0]*50.0*1.0)*0.5  //loose wave travelling normally right
++						+ sin(+u_anura_cycle/5.5 + v_texcoord[0]*50.0*1.2)*0.75 //tight wave travelling slowly left
++						+ sin(-u_anura_cycle/1.7 + v_texcoord[0]*50.0*1.4)*0.75 //tight wave travelling quickly right
++						+ sin(-u_anura_cycle/7.0 + v_texcoord[0]*50.0*2.1)*1.0  //flat wave travelling glacially left
++						+ sin(-u_anura_cycle/0.5 + v_texcoord[0]*50.0*1.5)*0.5  //very small fast waves travelling right
++					)/(u_anura_sprite_area[0]-u_anura_sprite_area[2])/20.0; //amplitude
+ 					
+-					gl_FragColor = texture2D(u_tex_map, vec2(v_texcoord[0], clamp(v_texcoord[1] + (offset*(v_texcoord[1]*2-1)), .0, .999))); //[r,g,b,a], 0..1
++					gl_FragColor = texture2D(u_tex_map, vec2(v_texcoord[0], clamp(v_texcoord[1] + (offset*(v_texcoord[1]*2.0-1.0)), .0, .999))); //[r,g,b,a], 0..1
+ 					//gl_FragColor = texture2D(u_tex_map, v_texcoord);
+ 					//gl_FragColor = vec4(v_texcoord[1],0,0,1);
+ 				}
+@@ -396,8 +396,8 @@
+ 						+ sin(-u_anura_cycle/1.7 + a_anura_vertex[0]*1.4)*0.75 //tight wave travelling quickly right
+ 						+ sin(-u_anura_cycle/7.0 + a_anura_vertex[0]*2.1)*1.0  //flat wave travelling glacially left
+ 						+ sin(-u_anura_cycle/0.5 + a_anura_vertex[0]*1.5)*0.5  //very small fast waves travelling right
+-					)/200; //amplitude
+-					gl_Position = u_anura_mvp_matrix * a_anura_vertex + vec4(0, offset, 0, 0);
++					)/200.0; //amplitude
++					gl_Position = u_anura_mvp_matrix * a_anura_vertex + vec4(0.0, offset, 0.0, 0.0);
+ 					v_texcoord = a_anura_texcoord;
+ 				}
+ 			",
+--- a/package/frogatto/modules/frogatto4/data/objects/experimental/shader_example_distort.cfg
++++ b/package/frogatto/modules/frogatto4/data/objects/experimental/shader_example_distort.cfg
+@@ -19,7 +19,7 @@
+ 			void main() {
+ 				vec4 vertex_distorted = a_anura_vertex;
+ 				
+-				vertex_distorted[1] *= 2; //Scale up by 2 in the y axis.
++				vertex_distorted[1] *= 2.0; //Scale up by 2 in the y axis.
+ 				
+ 				gl_Position = u_anura_mvp_matrix * vertex_distorted;
+ 				v_texcoord = a_anura_texcoord;
+--- a/package/frogatto/modules/frogatto4/data/objects/gui-components/hud-components/ability_display.cfg
++++ b/package/frogatto/modules/frogatto4/data/objects/gui-components/hud-components/ability_display.cfg
+@@ -271,13 +271,13 @@
+ 					uniform float u_cycle;
+ 					
+ 					//config options
+-					uniform bool show_ants = true;
+-					uniform float line_size = 0.29; //Tweak this so there are as many lines as you need at a time...
+-					uniform float line_offset = 0.015; //Then tweak this so they line up at the corners.
+-					uniform float speed = 0.010;
++					uniform bool show_ants;
++					const float line_size = 0.29; //Tweak this so there are as many lines as you need at a time...
++					const float line_offset = 0.015; //Then tweak this so they line up at the corners.
++					const float speed = 0.010;
+ 					
+ 					//constants
+-					const vec4 mask_colour = vec4(25/255.0,152/255.0,77/255.0,255/255.0);
++					const vec4 mask_colour = vec4(25.0/255.0,152.0/255.0,77.0/255.0,255.0/255.0);
+ 					
+ 					void main() {
+ 						vec4 pixel_colour = texture2D(u_tex_map, v_texcoord); //[r,g,b,a], 0..1
+@@ -287,9 +287,9 @@
+ 						if(pixel_colour != mask_colour) {
+ 							gl_FragColor = pixel_colour;
+ 						} else if(show_ants) {
+-							float dir = v_texcoord[0] - sprite_center[0] < v_texcoord[1] - sprite_center[1] ? 1 : -1; //Reverse if we're below the diagonal, so an ant comes full circle.
+-							float line_intensity = 1 - mod((v_texcoord[0]*dir+v_texcoord[1]*dir) + u_cycle*speed + line_offset*dir, line_size)/line_size; //Gradient, repeating.
+-							gl_FragColor = vec4(1*line_intensity, 1*line_intensity, 1*line_intensity, 1);
++							float dir = v_texcoord[0] - sprite_center[0] < v_texcoord[1] - sprite_center[1] ? 1.0 : -1.0; //Reverse if we're below the diagonal, so an ant comes full circle.
++							float line_intensity = 1.0 - mod((v_texcoord[0]*dir+v_texcoord[1]*dir) + u_cycle*speed + line_offset*dir, line_size)/line_size; //Gradient, repeating.
++							gl_FragColor = vec4(line_intensity, line_intensity, line_intensity, 1.0);
+ 						} else {
+ 							discard;
+ 						}
+--- a/package/frogatto/modules/frogatto4/data/objects/props/seaside/tree_seaside3.cfg
++++ b/package/frogatto/modules/frogatto4/data/objects/props/seaside/tree_seaside3.cfg
+@@ -30,7 +30,7 @@
+ 	{
+ 	
+ 		vec4 distortion = texture2D (u_anura_tex_map, v_texcoord);
+-		float t=sin(10*u_anura_cycle/60 + distortion.r*20.0);
++		float t=sin(10.0*u_anura_cycle/60.0 + distortion.r*20.0);
+ 		gl_FragColor = texture2D(u_property_foliage_wind_texture, vec2(v_texcoord.x, v_texcoord.y + t*0.10));
+ 	}
+ 	"
+--- a/package/frogatto/modules/frogatto4/data/shaders.cfg
++++ b/package/frogatto/modules/frogatto4/data/shaders.cfg
+@@ -175,6 +175,7 @@
+ 				//Find the index of the water rect whose pixel we're
+ 				//shading. Overlap winning is arbitrary but stable.
+ 				int water_index;
++				int water_type = 0;
+ 				float left, top, right, bottom;
+ 				for(water_index = 0; water_index < u_water_count; water_index++) {
+ 					left = max(u_anura_draw_area[0], u_water_area[water_index][0]); //Clip the water area to the screen, so that it doesn't slide around near the edge and produce artefacts.
+@@ -189,6 +190,7 @@
+ 						&& v_vertex.y > top 
+ 						&& v_vertex.y < bottom
+ 					) {
++						water_type = u_water_type[water_index];
+ 						break; //found water_index, stop looking
+ 					}
+ 				}
+@@ -199,7 +201,7 @@
+ 					return;
+ 				}
+ 				
+-				int water_type = u_water_type[water_index];
++				
+ 				
+ 				/*
+ 					This is the heart of our 'distortion'; right now, this works by only 'wobbling' the x-coord of the pixel; basically we decide to sample from a different point in the source texture, based on the current timestamp.
+@@ -228,8 +230,8 @@
+ 				/*
+ 					Then we take that and divide it against the dimensions of the water texture — again, yielding a fraction.  This is meant to tell us where in the water texture we want to sample.  This handles the issue of 'repeating' the texture horizontally and vertically.
+ 				*/
+-				loc.x *= u_anura_draw_area[2]/u_water_tex_dim[water_type];
+-				loc.y *= u_anura_draw_area[2]/u_water_tex_dim[water_type];  //Note: This is not a typo, it's not supposed to be u_anura_draw_area[3]. That produces seams.
++				loc.x *= u_anura_draw_area[2]/(water_type == 0 ? u_water_tex_dim[0] : water_type == 1 ? u_water_tex_dim[1] : water_type == 2 ? u_water_tex_dim[2] : u_water_tex_dim[3]);
++				loc.y *= u_anura_draw_area[2]/(water_type == 0 ? u_water_tex_dim[0] : water_type == 1 ? u_water_tex_dim[1] : water_type == 2 ? u_water_tex_dim[2] : u_water_tex_dim[3]);  //Note: This is not a typo, it's not supposed to be u_anura_draw_area[3]. That produces seams.
+ 				
+ 				
+ 				/*
+@@ -244,22 +246,22 @@
+ 				if( water_type == 0 ){
+ 					//Water texture & movement.
+ 						liquid_tex_color = (
+-							  texture2D(u_water_texture, loc + vec2(0.2, u_anura_cycle*u_water_tex_speed[water_type]))
+-							+ texture2D(u_water_texture, loc + vec2(0.5, u_anura_cycle*u_water_tex_speed[water_type]))
++							  texture2D(u_water_texture, loc + vec2(0.2, u_anura_cycle*(water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3])))
++							+ texture2D(u_water_texture, loc + vec2(0.5, u_anura_cycle*(water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3])))
+ 						 )/2.0;
+ 						
+ 				} else if ( water_type == 1 ) {
+ 					//Acid texture and movement.
+ 						liquid_tex_color = (
+-							  texture2D(u_acid_texture, loc + vec2(u_anura_cycle*u_water_tex_speed[water_type], 0.0))
+-							+ texture2D(u_acid_texture, loc + vec2(u_anura_cycle*u_water_tex_speed[water_type], 0.5))
++							  texture2D(u_acid_texture, loc + vec2(u_anura_cycle*(water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]), 0.0))
++							+ texture2D(u_acid_texture, loc + vec2(u_anura_cycle*(water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]), 0.5))
+ 						 )/2.0;
+ 						
+ 				} else if ( water_type == 2 ) {
+ 					//Deadly acid texture and movement.
+ 						liquid_tex_color = (
+-							  texture2D(u_deadly_acid_texture, loc + vec2(0.2, u_anura_cycle*u_water_tex_speed[water_type] * +0.2))
+-							+ texture2D(u_deadly_acid_texture, loc + vec2(0.5, u_anura_cycle*u_water_tex_speed[water_type] * -1.5))
++							  texture2D(u_deadly_acid_texture, loc + vec2(0.2, u_anura_cycle*(water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]) * +0.2))
++							+ texture2D(u_deadly_acid_texture, loc + vec2(0.5, u_anura_cycle*(water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]) * -1.5))
+ 						 )/2.0;
+ 						
+ 					//[ADDING_WATER] If adding a new water type, specify the new mix above.
+@@ -267,16 +269,16 @@
+ 				} else if ( water_type == 3 ) {
+ 					//whitewater texture & movement.
+ //						liquid_tex_color = (
+-//							  texture2D(u_whitewater_texture, loc + vec2(u_anura_cycle *  2 * u_water_tex_speed[water_type], 0.0))
+-//							+ texture2D(u_whitewater_texture, loc + vec2(u_anura_cycle * -2 * u_water_tex_speed[water_type], 0.5 * sin(u_anura_cycle * 200)))
++//							  texture2D(u_whitewater_texture, loc + vec2(u_anura_cycle *  2 * (water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]), 0.0))
++//							+ texture2D(u_whitewater_texture, loc + vec2(u_anura_cycle * -2 * (water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]), 0.5 * sin(u_anura_cycle * 200)))
+ //						 )/2.0;
+ 
+ 						liquid_tex_color = (
+ 							/*                            texture sample pos        ???                              ???              ???    ???                 ???                           ???               */
+-							+ texture2D(u_whitewater_texture, +loc/0.75 + vec2(u_anura_cycle * +2.0 * u_water_tex_speed[water_type], 0.00 + 0.006 * sin(u_anura_cycle / 3.0)  ))
+-							+ texture2D(u_whitewater_texture, -loc/1.00 + vec2(u_anura_cycle * +1.1 * u_water_tex_speed[water_type], 0.20 + 0.005 * sin(u_anura_cycle / 2.0) + 0.003 * sin(u_anura_cycle / 1.0)  ))
+-							+ texture2D(u_whitewater_texture, +loc/1.33 + vec2(u_anura_cycle * -1.1 * u_water_tex_speed[water_type], 0.50 + 0.004 * sin(u_anura_cycle / 2.5) + 0.004 * sin(u_anura_cycle / 1.5)  ))
+-							+ texture2D(u_whitewater_texture, -loc/1.66 + vec2(u_anura_cycle * -2.0 * u_water_tex_speed[water_type], 0.75 + 0.006 * sin(u_anura_cycle / 2.5)  ))
++							+ texture2D(u_whitewater_texture, +loc/0.75 + vec2(u_anura_cycle * +2.0 * (water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]), 0.00 + 0.006 * sin(u_anura_cycle / 3.0)  ))
++							+ texture2D(u_whitewater_texture, -loc/1.00 + vec2(u_anura_cycle * +1.1 * (water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]), 0.20 + 0.005 * sin(u_anura_cycle / 2.0) + 0.003 * sin(u_anura_cycle / 1.0)  ))
++							+ texture2D(u_whitewater_texture, +loc/1.33 + vec2(u_anura_cycle * -1.1 * (water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]), 0.50 + 0.004 * sin(u_anura_cycle / 2.5) + 0.004 * sin(u_anura_cycle / 1.5)  ))
++							+ texture2D(u_whitewater_texture, -loc/1.66 + vec2(u_anura_cycle * -2.0 * (water_type == 0 ? u_water_tex_speed[0] : water_type == 1 ? u_water_tex_speed[1] : water_type == 2 ? u_water_tex_speed[2] : u_water_tex_speed[3]), 0.75 + 0.006 * sin(u_anura_cycle / 2.5)  ))
+ 						 )/4.0;
+ 						
+ 				} else {
+@@ -572,6 +574,7 @@
+ 				//Find the index of the water rect whose pixel we're
+ 				//shading. Overlap winning is arbitrary but stable.
+ 				int water_index;
++				int water_type = 0;
+ 				float left, top, right, bottom;
+ 				for(water_index = 0; water_index < u_water_count; water_index++) {
+ 					left = max(u_anura_draw_area[0], u_water_area[water_index][0]); //Clip the water area to the screen, so that it doesn't slide around near the edge and produce artefacts.
+@@ -586,6 +589,7 @@
+ 						&& v_vertex.y > top 
+ 						&& v_vertex.y < bottom
+ 					) {
++						water_type = u_water_type[water_index];
+ 						break; //found water_index, stop looking
+ 					}
+ 				}
+@@ -599,7 +603,7 @@
+ 				vec4 fb_color = texture2D(u_anura_tex_map, texcoord);
+ 				vec4 liquid_tex_color;
+ 				
+-				int water_type = u_water_type[water_index];
++				
+ 				if( water_type == 0 ){ //Water texture
+ 					liquid_tex_color = vec4(0.24, 0.84, 0.95, 1.0);
+ 				} else if ( water_type == 1 ) { //Acid texture
+@@ -808,7 +812,7 @@
+ 			{
+ 				vec2 texcoord = v_texcoord;
+ 				
+-				for(int n = 0; n != 2; ++n) {
++				for(int n = 0; n < 2; ++n) {
+ 					if(u_wind_area[n][0] >= u_wind_area[n][2]) {
+ 						break;
+ 					}
+--- a/package/frogatto/modules/frogatto4/data/shaders/fragment.gl
++++ b/package/frogatto/modules/frogatto4/data/shaders/fragment.gl
+@@ -1,10 +1,12 @@
+ uniform sampler2D tex;
+ uniform float src_factor;
+ uniform float dst_factor;
++varying vec2 v_texcoord;
++varying vec4 v_color;
+ 
+ void main()
+ {
+-	vec4 color = texture2D(tex,gl_TexCoord[0].st);
++	vec4 color = texture2D(tex, v_texcoord);
+ 	ivec4 icolor = ivec4(color[0]*255.0, color[1]*255.0, color[2]*255.0, color[3]*255.0);
+ 	if(icolor.a > 0) {
+ 		if(icolor.r <= 2) { icolor = ivec4(100, 45, 85, 255); }
+@@ -27,7 +29,7 @@
+ 		color[3] = src_factor*color[3] + dst_factor*float(icolor[3])/255.0;
+ 	}
+ 
+-	color *= gl_Color;
++	color *= v_color;
+ 
+ 	gl_FragColor = color;
+ }
+--- a/package/frogatto/modules/frogatto4/data/shaders/fragment_mod0.gl
++++ b/package/frogatto/modules/frogatto4/data/shaders/fragment_mod0.gl
+@@ -1,10 +1,12 @@
+ uniform sampler2D tex;
+ uniform float src_factor;
+ uniform float dst_factor;
++varying vec2 v_texcoord;
++varying vec4 v_color;
+ 
+ void main()
+ {
+-	vec4 color = texture2D(tex,gl_TexCoord[0].st);
++	vec4 color = texture2D(tex, v_texcoord);
+ 	ivec4 icolor = ivec4(color[0]*255.0, color[1]*255.0, color[2]*255.0, color[3]*255.0);
+ 	if(icolor.a > 200) {
+ 		if(icolor.r <= 2) { icolor = ivec4(100, 45, 85, 255); }
+@@ -26,7 +28,7 @@
+ 		color[3] = src_factor*color[3] + dst_factor*float(icolor[3])/255.0;
+ 	}
+ 
+-	color *= gl_Color;
++	color *= v_color;
+ 
+ 	gl_FragColor = color;
+ }
+--- a/package/frogatto/modules/frogatto4/data/shaders/vertex.gl
++++ b/package/frogatto/modules/frogatto4/data/shaders/vertex.gl
+@@ -1,6 +1,13 @@
++uniform mat4 u_anura_mvp_matrix;
++attribute vec4 a_anura_vertex;
++attribute vec2 a_anura_texcoord;
++attribute vec4 a_anura_color;
++varying vec2 v_texcoord;
++varying vec4 v_color;
++
+ void main()
+-{	
+-	gl_TexCoord[0] = gl_TextureMatrix[0] * gl_MultiTexCoord0;		
+-	gl_Position = ftransform();
+-	gl_FrontColor = gl_Color;
++{
++	v_texcoord = a_anura_texcoord;
++	v_color = a_anura_color;
++	gl_Position = u_anura_mvp_matrix * a_anura_vertex;
+ }
+--- a/package/frogatto/modules/gui/data/shaders/blur.cfg
++++ b/package/frogatto/modules/gui/data/shaders/blur.cfg
+@@ -23,8 +23,8 @@
+ vec4 blur9(sampler2D image, vec2 uv, float resolution) {
+ 
+ 	vec4 color = vec4(0.0);
+-	vec2 off1 = vec2(1.3846153846,0);
+-	vec2 off2 = vec2(3.2307692308,0);
++	vec2 off1 = vec2(1.3846153846,0.0);
++	vec2 off2 = vec2(3.2307692308,0.0);
+ 	color += texture2D(image, uv) * 0.2270270270;
+ 	color += texture2D(image, uv + (off1 / resolution)) * 0.3162162162;
+ 	color += texture2D(image, uv - (off1 / resolution)) * 0.3162162162;
+@@ -92,14 +92,17 @@
+ 				if(v_texcoord[0] > u_area[0] && v_texcoord[0] < u_area[2] &&
+ 				   v_texcoord[1] > u_area[1] && v_texcoord[1] < u_area[3]) {
+ 				  
+-					float gaussian[9] = float[](0.06, 0.09, 0.12, 0.15, 0.16, 0.15, 0.12, 0.09, 0.06);
+ 					float area_width = u_anura_draw_area[2] - u_anura_draw_area[0];
+-					gl_FragColor = vec4(0, 0, 0, 0);
+-					int index = 0;
+-					for(float x = -4.0; x <= 4.0; x += 1.0) {
+-						gl_FragColor = gl_FragColor + texture2D(u_anura_tex_map, v_texcoord + vec2((x*u_blend_factor)/area_width, 0))*gaussian[index];
+-						++index;
+-					}
++					float step = u_blend_factor/area_width;
++					gl_FragColor = texture2D(u_anura_tex_map, v_texcoord + vec2(-4.0*step, 0.0))*0.06 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(-3.0*step, 0.0))*0.09 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(-2.0*step, 0.0))*0.12 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(-1.0*step, 0.0))*0.15 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, 0.0))*0.16 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(1.0*step, 0.0))*0.15 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(2.0*step, 0.0))*0.12 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(3.0*step, 0.0))*0.09 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(4.0*step, 0.0))*0.06;
+ 				} else {
+ 					gl_FragColor = texture2D(u_anura_tex_map, v_texcoord);
+ 				}
+@@ -154,14 +157,17 @@
+ 			{
+ 				if(v_texcoord[0] > u_area[0] && v_texcoord[0] < u_area[2] &&
+ 				   v_texcoord[1] > u_area[1] && v_texcoord[1] < u_area[3]) {
+-					float gaussian[9] = float[](0.06, 0.09, 0.12, 0.15, 0.16, 0.15, 0.12, 0.09, 0.06);
+ 					float area_height = u_anura_draw_area[3] - u_anura_draw_area[1];
+-					gl_FragColor = vec4(0, 0, 0, 0);
+-					int index = 0;
+-					for(float y = -4.0; y <= 4.0; y += 1.0) {
+-						gl_FragColor = gl_FragColor + texture2D(u_anura_tex_map, v_texcoord + vec2(0, (y*u_blend_factor)/area_height))*gaussian[index];
+-						++index;
+-					}
++					float step = u_blend_factor/area_height;
++					gl_FragColor = texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, -4.0*step))*0.06 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, -3.0*step))*0.09 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, -2.0*step))*0.12 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, -1.0*step))*0.15 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, 0.0))*0.16 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, 1.0*step))*0.15 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, 2.0*step))*0.12 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, 3.0*step))*0.09 +
++						texture2D(u_anura_tex_map, v_texcoord + vec2(0.0, 4.0*step))*0.06;
+ 
+ 					gl_FragColor *= (1.0 - u_darken);
+ 				} else {
