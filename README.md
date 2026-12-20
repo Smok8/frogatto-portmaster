@@ -12,6 +12,24 @@ Frogatto, una rana que se gana la vida como aventurero, explora
 bosques, cuevas y ciudades, come enemigos con la lengua y los escupe
 contra otros, con niveles enormes, jefe final e historia completa.
 
+## 🖼️ Capturas in-game
+
+![Golden Glen](screenshots/screenshot-1.png)
+
+![Crevice Village](screenshots/screenshot-2.png)
+
+![Foreboding Forest](screenshots/screenshot-3.png)
+
+![Moonlit Ramparts](screenshots/screenshot-4.png)
+
+![Jefe avión](screenshots/screenshot-5.png)
+
+![Gruta de Frogatto](screenshots/screenshot-6.png)
+
+Capturas oficiales del juego (© equipo Frogatto, CC BY-NC-SA 4.0,
+desde [frogatto.com/screenshots](https://frogatto.com/screenshots/)),
+ilustrativas: en consola se ve a 640×480.
+
 ## 📦 Descargas
 
 En [Releases](../../releases):
