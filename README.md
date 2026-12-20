@@ -14,17 +14,12 @@ contra otros, con niveles enormes, jefe final e historia completa.
 
 ## 🖼️ Capturas in-game
 
-![Golden Glen](screenshots/screenshot-1.png)
+|  |  |  |
+| :---: | :---: | :---: |
+| <a href="screenshots/screenshot-1.png"><img src="screenshots/screenshot-1.png" width="260" alt="Golden Glen"></a><br>Golden Glen | <a href="screenshots/screenshot-2.png"><img src="screenshots/screenshot-2.png" width="260" alt="Crevice Village"></a><br>Crevice Village | <a href="screenshots/screenshot-3.png"><img src="screenshots/screenshot-3.png" width="260" alt="Foreboding Forest"></a><br>Foreboding Forest |
+| <a href="screenshots/screenshot-4.png"><img src="screenshots/screenshot-4.png" width="260" alt="Moonlit Ramparts"></a><br>Moonlit Ramparts | <a href="screenshots/screenshot-5.png"><img src="screenshots/screenshot-5.png" width="260" alt="Jefe avión"></a><br>Jefe avión | <a href="screenshots/screenshot-6.png"><img src="screenshots/screenshot-6.png" width="260" alt="Gruta de Frogatto"></a><br>Gruta de Frogatto |
 
-![Crevice Village](screenshots/screenshot-2.png)
-
-![Foreboding Forest](screenshots/screenshot-3.png)
-
-![Moonlit Ramparts](screenshots/screenshot-4.png)
-
-![Jefe avión](screenshots/screenshot-5.png)
-
-![Gruta de Frogatto](screenshots/screenshot-6.png)
+Haz clic en una miniatura para verla a tamaño completo.
 
 Capturas oficiales del juego (© equipo Frogatto, CC BY-NC-SA 4.0,
 desde [frogatto.com/screenshots](https://frogatto.com/screenshots/)),
